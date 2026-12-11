@@ -1,0 +1,51 @@
+# CareFlow source-feed generator settings
+# Synthea creates realistic synthetic patients (US geography by default).
+# We re-home every patient to one of three fictional Canadian hospitals,
+# so the data has real Canadian time zones, postal-code areas and DST behaviour.
+
+seed: 42
+
+# Window of hospital activity that becomes the source feeds
+window:
+  start: "2024-01-01"
+  end: "2026-11-30"
+  # The last N days are held back as the "live" pool that the Azure Function
+  # replays as a real-time stream. Everything before it is the history backfill.
+  live_pool_days: 30
+
+# Encounter classes that the hospital systems send.
+# EHR (FHIR) sends all of them; the admissions system (HL7 v2) only sends stays.
+encounter_classes:
+  ehr: [inpatient, emergency, urgentcare, ambulatory, outpatient, wellness]
+  adt: [inpatient, emergency]
+
+# Fictional hospitals (names are invented; cities, time zones and FSAs are real)
+facilities:
+  - id: CAL01
+    name: Bow River General Hospital
+    city: Calgary
+    province: "AB"
+    timezone: America/Edmonton
+    weight: 0.40
+    fsa: [T2A, T2B, T2E, T2G, T2H, T2J, T2K, T2M, T2N, T2P, T2R, T2S, T2T, T2V, T2W, T2X, T2Y, T2Z, T3A, T3B, T3C, T3E, T3G, T3H, T3J, T3K, T3L, T3M]
+  - id: TOR01
+    name: Lakeshore Regional Hospital
+    city: Toronto
+    province: "ON"
+    timezone: America/Toronto
+    weight: 0.45
+    fsa: [M1B, M1E, M1H, M1K, M1L, M1P, M2J, M2N, M3C, M3H, M3J, M4C, M4E, M4J, M4L, M4V, M4Y, M5A, M5R, M5S, M5T, M5V, M6G, M6H, M6J, M6K, M6P, M9V, M9W]
+  - id: HAL01
+    name: Harbourview Health Centre
+    city: Halifax
+    province: "NS"
+    timezone: America/Halifax
+    weight: 0.15
+    fsa: [B3H, B3J, B3K, B3L, B3M, B3N, B3P, B3R, B3S]
+
+# Two lab systems: Lab A reports US-style units, Lab B reports SI units.
+labs:
+  LAB_A: {units: conventional, share: 0.5}
+  LAB_B: {units: si, share: 0.5}
+
+output_dir: data/landing

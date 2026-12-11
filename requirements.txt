@@ -1,0 +1,7 @@
+# Local development (generator, tests). Databricks provides Spark itself.
+pandas>=2.2
+numpy>=1.26
+pyyaml>=6.0
+pytest>=8.0
+azure-storage-blob>=12.19
+azure-identity>=1.15

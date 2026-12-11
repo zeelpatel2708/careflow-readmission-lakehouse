@@ -1,0 +1,20 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Generated data (re-created by generator/build_feeds.py)
+data/landing/
+data/synthea/
+*.zip
+
+# Secrets
+local.settings.json
+.env
+.databricks/
+
+# OS
+.DS_Store
+Thumbs.db
+.vscode/

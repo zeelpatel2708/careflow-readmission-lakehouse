@@ -1,0 +1,36 @@
+# Hospital chaos generator
+# Real hospital feeds are messy. These rates inject realistic problems into the
+# clean Synthea data. Every injection is written to data/landing/_chaos_ledger.csv
+# (the "answer key"), so the pipeline's catch rate can be measured exactly.
+# Set any rate to 0 to switch that problem off.
+
+duplicates:
+  fhir_resend: 0.02          # same FHIR bundle sent twice (interface retry)
+  hl7_resend: 0.03           # same HL7 message sent twice
+  lab_row_repeat: 0.01       # same lab row appears in two files
+
+late_arrival:
+  rate: 0.05                 # message lands in a later file than its event time
+  max_delay_hours: 72
+
+out_of_order:
+  discharge_before_admit_msg: 0.02   # A03 file arrives before the A01 file
+
+identity_noise:              # same person, messy demographics (for the MPI)
+  name_typo: 0.08            # Jon/John, Smyth/Smith, dropped letter
+  postal_code_typo: 0.03
+  dob_swap_day_month: 0.01
+
+lab:
+  missing_unit: 0.01
+  impossible_value: 0.005    # e.g. negative or 100x value
+  amended_result: 0.02       # a corrected result is sent later (status=corrected)
+
+encounters:
+  entered_in_error: 0.005    # a stay is cancelled later (FHIR status entered-in-error)
+  stop_before_start: 0.003   # broken timestamps
+  orphan_patient_ref: 0.003  # encounter points at a patient the EHR never sent
+
+claims:
+  missing_health_card: 0.02
+  cost_negative: 0.002
