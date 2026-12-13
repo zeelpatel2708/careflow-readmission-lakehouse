@@ -413,6 +413,11 @@ def chaos_scorecard(spark, ledger: DataFrame, d: dict) -> DataFrame:
         ("missing_health_card", "claims"): k(d["claims"].filter("needs_identity_match"), "claim_id"),
         ("cost_negative", "claims"): k(q.filter("source = 'claims' AND rule = 'cost_negative'"), "record_key"),
     }
+    if d.get("mpi") is not None:   # identity problems are caught by the Master Patient Index
+        adt = d["mpi"].filter("source = 'adt'")
+        detected[("name_typo", "hl7")] = k(adt.filter("name_mismatch"), "record_key")
+        detected[("postal_code_typo", "hl7")] = k(adt.filter("postal_mismatch"), "record_key")
+        detected[("dob_swap", "hl7")] = k(adt.filter("dob_swapped"), "record_key")
     # records that reached the lakehouse, per source
     enc_ids = k(d["resources"].filter("resource_type = 'Encounter'"), "resource_id")
     universe = {

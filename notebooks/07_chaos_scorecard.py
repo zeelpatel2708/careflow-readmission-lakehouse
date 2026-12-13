@@ -47,6 +47,7 @@ card = chaos_scorecard(spark, ledger, {
     "labs": spark.table(f"{SILVER}.silver_lab_result"),
     "claims": spark.table(f"{SILVER}.silver_claim"),
     "quarantine": spark.table(f"{OPS}.quarantine"),
+    "mpi": spark.table(f"{SILVER}.mpi_xref") if spark.catalog.tableExists(f"{SILVER}.mpi_xref") else None,
 })
 card.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{OPS}.chaos_scorecard")
 display(spark.table(f"{OPS}.chaos_scorecard"))
