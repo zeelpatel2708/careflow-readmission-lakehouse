@@ -4,7 +4,7 @@
 
 > When a patient leaves hospital, CareFlow cleans and protects their data, predicts their risk of coming back within 30 days, explains why, and puts the top 20 patients on a nurse's call list, with an AI-drafted call script that cites its sources.
 
-> **Status: in progress (🔄 building in public).** Live Azure hospital feed, Bronze ingestion and Silver cleaning (99.4% of injected data problems caught) are working; the Master Patient Index, Gold, ML and the app are next. See the roadmap below.
+> **Status: in progress (🔄 building in public).** The data platform is complete: live Azure hospital feed → Bronze → Silver → Master Patient Index → de-identified Gold star schema with Unity Catalog governance. A calibrated, explainable readmission model is trained and tracked in MLflow, with survival analysis and a fairness audit on real Statistics Canada data; the care coordinator app and GenAI are next. See the roadmap below.
 
 > **Data honesty:** all patients are **synthetic** (generated with [Synthea](https://github.com/synthetichealth/synthea)) and re-homed to three **fictional** Canadian hospitals. Cities, time zones and postal-code areas are real. All results are simulated.
 
@@ -44,7 +44,10 @@ Azure Function (timer, every 5 min)       ──►   03 file-manifest ingestion
   with timestamps shifted to "now"              06 Silver: parse FHIR/HL7, UTC + DST, SI units,
 ADLS Gen2 landing zone (history + live)             dedup, versions/deletes (MERGE), quarantine
 Managed identity + RBAC (no keys in code)       07 Chaos scorecard vs the answer key
-Key Vault · Policy · Monitor · $5 budget        ⏳ Gold star schema, SCD2, ML, app, GenAI
+Key Vault · Policy · Monitor · $5 budget        09 Master Patient Index · 10 Gold (SCD2, keys)
+                                                11 Governance (row filter, masks)
+                                                13 Patient 360 · 14 Model (MLflow, UC registry)
+                                                15 Survival analysis · 16 Fairness audit (CIMD)
 ```
 
 ## Results so far
@@ -52,9 +55,23 @@ Key Vault · Policy · Monitor · $5 budget        ⏳ Gold star schema, SCD2, M
 |---|---|
 | Bronze reconciliation | **1,498,331** records from 4 feeds loaded with **0 lost / 0 duplicated** (exact match to the generator's counts) |
 | Live feed | Azure Function: 1,700+ runs, 0 errors; a clock-anchor bug found by reconciling file counts and fixed with a regression test |
-| Silver data quality | **Caught 68,012 of 68,420 injected data problems (99.4%)** across 15 checks; 100% on duplicates, missing units, cancelled visits, negative costs and HL7 late/duplicate messages |
+| Data quality (all 18 checks) | **Caught 69,062 of 69,493 injected data problems (99.38%)**; 100% on duplicates, missing units, cancelled visits, negative costs and HL7 late/duplicate messages |
+| Master Patient Index | Links admissions, labs and claims to one EHR patient (MRN / health card, then weighted name + birth date + postal matching); caught 97% of injected name typos plus postal-code and birth-date day/month errors |
+| Gold star schema | 203,879 visits · 39,224 SCD Type 2 versions of 15,222 patients · 1,001,563 lab results · 205,534 claims |
+| Unplanned 30-day readmission label | **4.6%** overall (inpatient 12.9%, emergency 1.9%). 1,926 scheduled weekly visits are excluded, as CIHI does for planned returns; visits whose 30-day window hasn't closed are excluded from training |
+| Privacy | Salted SHA-256 keys, age bands, k-anonymity (every published group ≥ 5 people); automated check: **no identifiers in any Gold table** |
+| Leakage test | Features rebuilt after deleting all data from 2026-01-01: **0 stays changed**, so every feature uses only what was known at discharge |
+| Readmission model | XGBoost champion (vs logistic regression and random forest), time-based split (train 4,001 / valid 1,289 / test 2,084 stays), tested on unseen 2026 stays: **ROC-AUC 0.85, PR-AUC 0.45** (random baseline 0.048) |
+| Calibration | Isotonic: Brier 0.058 → **0.034**; High-risk band predicted 25.1% vs actual 28.4%, Low band 0.1% vs 0.4% |
+| Care-team capacity | **Calling the 20 highest-risk patients each week reaches 82% of readmissions (82 of 100), 1.99× more than random calls** |
+| Survival analysis | Kaplan-Meier by risk band: High band 28.4% readmitted by day 30 vs ~1% for Medium/Low; only 3.7% return in the first 7 days, so a call within 7 days of discharge is early enough. Cox model C-index **0.787**; prior readmissions (hazard ratio 3.3), inpatient stay (1.46) and older age band (1.18) raise the hazard |
+| Fairness audit | Real **Statistics Canada CIMD 2021** deprivation quintiles (only quintiles reach Gold, never the area code). Calibration gap stays within ±0.02 for every deprivation quintile; AUC 0.70–0.93. 5 groups flagged by the four-fifths rule (equal-opportunity ratio < 0.8, lowest 0.60), all with very few readmissions (e.g. ages 0–17 and 85+), so they are marked for review rather than treated as proven bias |
+| Explainability | SHAP top-3 reasons stored with every prediction (e.g. "heart failure · readmitted before in the last year · kidney function result") |
+| Governance | Unity Catalog **row filter** + **column masks** driven by an entitlement table: an analyst entitled to Ontario sees 6,691 patients with masked names; a clinician sees all provinces |
 | Flags outside the answer key | 803, of which 785 are real identical lab rows already present in the Synthea source (also correctly removed) |
 | Silver tables | 15,222 patients · 203,879 visits · 1,001,124 lab results in SI units · 205,534 claims · 17,048 quarantined records with the rule they failed |
+
+> **Honest note on the model scores:** published 30-day readmission models typically reach ROC-AUC 0.65–0.75, so 0.85 on synthetic data is still optimistic. An early version scored 0.91 because Synthea gives some chronic patients **scheduled emergency visits exactly 7 days apart**, which a survival curve exposed as steps at days 7, 14, 21 and 28. Excluding these planned returns dropped the readmission rate from ~20% to 4.6% and gave a more honest model. A few weekly-pattern visits still pass the 1-hour tolerance (small steps remain on the High-risk curve). Deprivation areas are assigned at random within each hospital's real census division, so the fairness audit demonstrates the method, not real-world bias.
 
 ## Real-world issues handled
 - ADLS Gen2 lists folders as zero-byte blobs (`hdi_isfolder`), so they're filtered by metadata.
@@ -63,6 +80,8 @@ Key Vault · Policy · Monitor · $5 budget        ⏳ Gold star schema, SCD2, M
 - The daylight-saving "double hour" is flagged, not silently guessed.
 - Lab A (mg/dL) and Lab B (SI) are converted to one SI unit per test, plus unit synonyms (`pg/mL` = `ng/L`).
 - Synthea's own data contains 4,076 identical lab rows, which are removed with the injected duplicates.
+- Synthea schedules some emergency visits exactly a week apart; these are excluded from the readmission label as planned returns.
+- The Statistics Canada CIMD file names its area column "Dissemination Area (DA)", so CIMD columns are detected by keyword, not hard-coded.
 - The Azure for Students policy limits regions, so resources run in North Central US; production health data would stay in Canada Central.
 
 ## Generate the source feeds locally
@@ -83,9 +102,11 @@ pytest -q
 - ✅ Azure Function hospital feed (Flex Consumption, managed identity, Application Insights)
 - ✅ Bronze: file-manifest ingestion + Auto Loader, audit log, exact reconciliation
 - ✅ Silver: parsing, UTC/DST, SI units, dedup, MERGE with deletes, quarantine, chaos scorecard (99.4%)
-- ⏳ Master Patient Index (entity resolution across EHR, ADT, lab and claims)
-- ⏳ Privacy: SHA-256 de-identification, Unity Catalog masks and row filters, k-anonymity
-- ⏳ Gold star schema + SCD Type 2 `dim_patient`, Patient 360 features
-- ⏳ Readmission models, calibration, survival analysis, fairness audit, MLflow
+- ✅ Master Patient Index (deterministic + probabilistic entity resolution across EHR, ADT, lab and claims)
+- ✅ Privacy: salted SHA-256 de-identification, age bands, k-anonymity, Unity Catalog masks and row filters
+- ✅ Gold star schema + SCD Type 2 `dim_patient` + unplanned 30-day readmission label
+- ✅ Patient 360 feature table (point-in-time correct, proven by a leakage test)
+- ✅ Readmission models (LogReg / RF / XGBoost), calibration, SHAP reasons, capacity metric, MLflow + Unity Catalog registry
+- ✅ Survival analysis (Kaplan-Meier, Cox) and fairness audit with Statistics Canada deprivation data (CIMD 2021)
 - ⏳ Care coordinator app (Databricks App + Lakebase) + RAG call assistant with guardrails
 - ⏳ CI/CD (GitHub Actions, Asset Bundles), demo video
