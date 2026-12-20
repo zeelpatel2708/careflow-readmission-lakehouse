@@ -12,19 +12,26 @@ App settings:
     STORAGE_ACCOUNT_URL   https://<account>.blob.core.windows.net
     REPLAY_CONTAINER      replay   (holds replay_pool.ndjson.gz and _state.json)
     LANDING_CONTAINER     landing
+    DEMO_CONTAINER        demo     (public snapshot written by Databricks notebook 18; optional)
+
+Routes:
+    timer  hospital_feed   every 5 minutes, sends the records that are due
+    GET    /api/status     replay progress (function key required)
+    GET    /api/live       public, read-only: feed heartbeat + de-identified pipeline snapshot for the demo page.
+                           CORS is set on the Function App (portal: API > CORS), not in code.
 """
 import gzip
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import azure.functions as func
 from azure.core.exceptions import ResourceNotFoundError
 from azure.identity import DefaultAzureCredential
 from azure.storage.blob import BlobServiceClient
 
-from replay_core import ReplayState, due_records, parse_iso, render_files, replay_anchor, shift_record
+from replay_core import ReplayState, due_records, iso_z, parse_iso, render_files, replay_anchor, shift_record
 
 app = func.FunctionApp()
 
@@ -91,3 +98,34 @@ def status(req: func.HttpRequest) -> func.HttpResponse:
     except ResourceNotFoundError:
         body = json.dumps({"status": "not started"})
     return func.HttpResponse(body, mimetype="application/json")
+
+
+_live_cache: dict = {"at": None, "body": None}
+
+
+def feed_heartbeat(state: ReplayState) -> dict:
+    """Wall-clock time of the last tick = replay time reached + the day shift."""
+    last_tick = parse_iso(state.last_virtual) + timedelta(days=state.shift_days)
+    return {"last_tick": iso_z(last_tick), "records_sent": state.records_sent, "files_written": state.files_written,
+            "replay_started": state.started_at, "replay_finished": state.finished}
+
+
+@app.route(route="live", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET"])
+def live(req: func.HttpRequest) -> func.HttpResponse:
+    """Public and read-only. Cached for 30 seconds so a busy page costs at most 2 blob reads a minute."""
+    now = datetime.now(timezone.utc)
+    if _live_cache["body"] is None or (now - _live_cache["at"]).total_seconds() > 30:
+        svc = BlobServiceClient(os.environ["STORAGE_ACCOUNT_URL"], credential=DefaultAzureCredential())
+        replay = svc.get_container_client(os.environ.get("REPLAY_CONTAINER", "replay"))
+        demo = svc.get_container_client(os.environ.get("DEMO_CONTAINER", "demo"))
+        try:
+            feed = feed_heartbeat(ReplayState.from_json(replay.download_blob(STATE_BLOB).readall().decode()))
+        except ResourceNotFoundError:
+            feed = {"last_tick": None, "status": "not started"}
+        try:
+            snapshot = json.loads(demo.download_blob("live/snapshot.json").readall())
+        except ResourceNotFoundError:
+            snapshot = None
+        _live_cache.update(at=now, body=json.dumps({"served_at": iso_z(now), "feed": feed, "snapshot": snapshot}))
+    return func.HttpResponse(_live_cache["body"], mimetype="application/json",
+                             headers={"Cache-Control": "public, max-age=30"})

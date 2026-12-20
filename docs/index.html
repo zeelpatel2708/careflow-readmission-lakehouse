@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CareFlow · Live readmission-prevention pipeline</title>
+<meta name="description" content="A live Azure + Databricks lakehouse that turns hospital feeds into a weekly call list of patients at risk of readmission. Synthetic data.">
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="config.js"></script>
+<style>
+  :root {
+    --bg: #f6f7f4; --panel: #ffffff; --ink: #1b2420; --muted: #66706b; --line: #e3e6e1;
+    --teal: #0f766e; --teal-soft: #e6f2f0; --amber: #b45309; --amber-soft: #fdf3e4; --red: #b42318; --red-soft: #fdecea;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 0 20px 48px; }
+  .notice { background: var(--ink); color: #dfe7e3; font-size: 13px; text-align: center; padding: 7px 12px; }
+  header { padding: 32px 0 20px; display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap; align-items: flex-end; }
+  h1 { font-size: 28px; margin: 0 0 6px; letter-spacing: -0.02em; }
+  h1 span { color: var(--teal); }
+  .lede { margin: 0; color: var(--muted); max-width: 640px; }
+  .links a { color: var(--teal); font-weight: 600; text-decoration: none; margin-left: 16px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  @media (max-width: 900px) { .grid4 { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 520px) { .grid4 { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .label { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; }
+  .big { font-size: 26px; font-weight: 700; margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .sub { font-size: 13px; color: var(--muted); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+  .dot.live { background: #16a34a; box-shadow: 0 0 0 0 rgba(22,163,74,.6); animation: pulse 2s infinite; }
+  .dot.slow { background: #d97706; } .dot.down { background: var(--red); }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 9px rgba(22,163,74,0); } 100% { box-shadow: 0 0 0 0 rgba(22,163,74,0); } }
+  section { margin-top: 22px; }
+  h2 { font-size: 17px; margin: 0 0 4px; }
+  .hint { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+  .flow b { background: var(--teal-soft); color: var(--teal); padding: 5px 10px; border-radius: 999px; font-weight: 600; }
+  .flow i { color: var(--muted); font-style: normal; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+       padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { white-space: nowrap; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  .num { font-variant-numeric: tabular-nums; }
+  .bar { width: 90px; height: 8px; background: #eef0ec; border-radius: 4px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 8px; }
+  .bar > span { display: block; height: 100%; background: var(--teal); }
+  .pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .pill.High { background: var(--red-soft); color: var(--red); } .pill.Medium { background: var(--amber-soft); color: var(--amber); }
+  .pill.Low { background: var(--teal-soft); color: var(--teal); }
+  .pill.done { background: var(--teal-soft); color: var(--teal); } .pill.todo { background: #eef0ec; color: var(--ink); }
+  .pill.overdue { background: var(--amber-soft); color: var(--amber); }
+  .reasons { color: var(--muted); font-size: 13px; white-space: normal; min-width: 280px; }
+  .tablewrap { overflow-x: auto; }
+  .two { display: grid; grid-template-columns: 2fr 1fr; gap: 14px; }
+  @media (max-width: 900px) { .two { grid-template-columns: 1fr; } }
+  .runs div { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .runs div:last-child { border-bottom: 0; }
+  .runs code { font-family: var(--mono); font-size: 12px; }
+  .error { background: var(--amber-soft); color: var(--amber); border: 1px solid #f3d9b1; padding: 12px 16px; border-radius: 10px; margin-top: 16px; display: none; }
+  footer { margin-top: 28px; font-size: 13px; color: var(--muted); }
+  footer a { color: var(--teal); }
+</style>
+</head>
+<body>
+<div class="notice">All patients are <b>synthetic</b> (Synthea) at <b>fictional</b> hospitals. No names or identifiers are published. Portfolio demo, not a clinical tool.</div>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>CareFlow <span>· live</span></h1>
+      <p class="lede">A hospital data pipeline running right now on Azure and Databricks. Hospital systems send admissions, labs and
+        claims every 5 minutes; the lakehouse cleans and de-identifies them, and a calibrated model picks the
+        20 patients a care team should call this week to prevent a readmission.</p>
+    </div>
+    <div class="links"><a href="https://github.com/zeelpatel2708/careflow-readmission-lakehouse">Code on GitHub →</a></div>
+  </header>
+
+  <div class="grid4">
+    <div class="card">
+      <div class="label">Hospital feed · Azure Function</div>
+      <div class="big"><span id="feedDot" class="dot down"></span><span id="feedState">Connecting…</span></div>
+      <div class="sub">Last message batch <b id="feedAgo">–</b></div>
+      <div class="sub"><span id="feedSent">–</span> records sent since the replay started</div>
+    </div>
+    <div class="card">
+      <div class="label">Lakehouse · Databricks</div>
+      <div class="big num" id="files24">–</div>
+      <div class="sub">files ingested in the last 24 h</div>
+      <div class="sub">Pipeline last ran <b id="pipeAgo">–</b></div>
+    </div>
+    <div class="card">
+      <div class="label">Data quality</div>
+      <div class="big num" id="quality">–</div>
+      <div class="sub" id="qualitySub">of injected data problems caught</div>
+    </div>
+    <div class="card">
+      <div class="label">Readmission model</div>
+      <div class="big num" id="auc">–</div>
+      <div class="sub" id="modelSub">ROC-AUC on unseen 2026 stays</div>
+    </div>
+  </div>
+  <div class="error" id="err"></div>
+
+  <section class="card">
+    <h2>How data flows</h2>
+    <div class="flow" style="margin-top:8px">
+      <b>FHIR · HL7 v2 · 2 labs · claims</b><i>→</i><b>Azure Function (every 5 min)</b><i>→</i><b>ADLS Gen2</b><i>→</i>
+      <b>Bronze (Auto Loader)</b><i>→</i><b>Silver (99%+ issues caught)</b><i>→</i><b>Master Patient Index</b><i>→</i>
+      <b>De-identified Gold</b><i>→</i><b>XGBoost + calibration</b><i>→</i><b>Weekly call list</b>
+    </div>
+  </section>
+
+  <section class="two">
+    <div class="card">
+      <h2>Files arriving from the hospitals</h2>
+      <p class="hint">Hourly files ingested over the last 48 hours, by source system.</p>
+      <canvas id="arrivals" height="120"></canvas>
+    </div>
+    <div class="card">
+      <h2>Pipeline steps</h2>
+      <p class="hint">Latest run of each step.</p>
+      <div class="runs" id="runs"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>This week's call list</h2>
+    <p class="hint" id="listHint">The 20 recently discharged patients with the highest calibrated risk of an unplanned readmission within 30 days.
+      Shown without names: the private Databricks app shows names to authorised clinicians only.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>#</th><th>Hospital</th><th>Stay</th><th>Age</th><th>Risk</th><th>Discharged</th><th>Call by</th><th>Why</th><th>Status</th></tr></thead>
+        <tbody id="calls"><tr><td colspan="9" class="sub">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="grid4">
+    <div class="card"><div class="label">Patients</div><div class="big num" id="patients">–</div><div class="sub">synthetic, 3 provinces</div></div>
+    <div class="card"><div class="label">Hospital visits</div><div class="big num" id="visits">–</div><div class="sub">in the Gold star schema</div></div>
+    <div class="card"><div class="label">Lab results</div><div class="big num" id="labs">–</div><div class="sub">converted to SI units</div></div>
+    <div class="card"><div class="label">Quarantined records</div><div class="big num" id="quar">–</div><div class="sub">kept with the rule they failed</div></div>
+  </section>
+
+  <footer>
+    Refreshes every minute · served <span id="served">–</span> ·
+    Built with Azure Functions, ADLS Gen2, Key Vault, Databricks (Auto Loader, Delta, Unity Catalog, MLflow), XGBoost, SHAP and lifelines ·
+    <a href="https://github.com/zeelpatel2708/careflow-readmission-lakehouse">README and code</a>
+  </footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = n => n == null ? "–" : Number(n).toLocaleString("en-CA");
+let data = null, chart = null;
+
+function ago(iso) {
+  if (!iso) return "never";
+  const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
+  if (s < 60) return `${Math.floor(s)} s ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 172800) return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min ago`;
+  return `${Math.floor(s / 86400)} days ago`;
+}
+function when(iso) {
+  if (!iso) return "–";
+  const d = new Date(iso);
+  return d.toLocaleDateString("en-CA", { weekday: "short", day: "numeric", month: "short" }) + " " +
+         d.toLocaleTimeString("en-CA", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function renderClock() {
+  if (!data) return;
+  const f = data.feed || {}, p = (data.snapshot || {}).pipeline || {};
+  const age = f.last_tick ? (Date.now() - Date.parse(f.last_tick)) / 60000 : Infinity;
+  const state = f.replay_finished ? ["slow", "Replay finished"] : age <= 12 ? ["live", "Live"] : age <= 60 ? ["slow", "Delayed"] : ["down", "Paused"];
+  $("feedDot").className = "dot " + state[0];
+  $("feedState").textContent = state[1];
+  $("feedAgo").textContent = ago(f.last_tick);
+  $("pipeAgo").textContent = ago((p.runs || [])[0]?.last_run);
+  $("served").textContent = ago(data.served_at);
+}
+
+function render() {
+  const s = data.snapshot;
+  $("feedSent").textContent = fmt((data.feed || {}).records_sent);
+  if (!s) { $("calls").innerHTML = `<tr><td colspan="9" class="sub">The lakehouse has not published a snapshot yet.</td></tr>`; renderClock(); return; }
+  $("files24").textContent = fmt(s.pipeline.files_24h);
+  $("quality").textContent = s.quality.catch_rate_pct.toFixed(2) + "%";
+  $("qualitySub").textContent = `of ${fmt(s.quality.injected_problems)} injected data problems caught`;
+  $("auc").textContent = s.model.test_roc_auc ?? "–";
+  $("modelSub").textContent = `ROC-AUC on unseen 2026 stays` + (s.model.weekly_capacity_note ? ` · top 20 calls reach ${s.model.weekly_capacity_note} of readmissions` : "");
+  $("patients").textContent = fmt(s.volume.patients);
+  $("visits").textContent = fmt(s.volume.visits);
+  $("labs").textContent = fmt(s.volume.lab_results);
+  $("quar").textContent = fmt(s.quality.quarantined);
+
+  $("runs").innerHTML = (s.pipeline.runs || []).slice(0, 9).map(r =>
+    `<div><code>${esc(r.step)}</code><span>${r.status === "success" ? "✓" : "⚠"} ${ago(r.last_run)}</span></div>`).join("");
+
+  const now = Date.now();
+  $("calls").innerHTML = (s.call_list || []).map(r => {
+    const overdue = !r.called && r.call_by && Date.parse(r.call_by) < now;
+    const st = r.called ? ["done", "Called"] : overdue ? ["overdue", "Overdue"] : ["todo", "To call"];
+    return `<tr>
+      <td class="num">${r.priority}</td><td>${esc(r.hospital)}</td><td>${esc(r.stay)}</td><td>${esc(r.age_band)}</td>
+      <td class="num" style="white-space:nowrap"><span class="bar"><span style="width:${Math.round(r.risk * 100)}%"></span></span>${Math.round(r.risk * 100)}%
+        <span class="pill ${esc(r.band)}">${esc(r.band)}</span></td>
+      <td style="white-space:nowrap">${when(r.discharged)}</td><td style="white-space:nowrap">${when(r.call_by)}</td>
+      <td class="reasons">${(r.reasons || []).map(esc).join(" · ")}</td>
+      <td><span class="pill ${st[0]}">${st[1]}</span></td></tr>`;
+  }).join("") || `<tr><td colspan="9" class="sub">No patients on this week's list.</td></tr>`;
+
+  const hours = [...new Set(s.arrivals.map(a => a.hour))].sort();
+  const sources = [...new Set(s.arrivals.map(a => a.source))].sort();
+  const palette = { fhir: "#0f766e", hl7: "#b45309", lab_lab_a: "#4f46e5", lab_lab_b: "#818cf8", claims: "#64748b" };
+  const names = { fhir: "EHR (FHIR)", hl7: "Admissions (HL7)", lab_lab_a: "Lab A", lab_lab_b: "Lab B", claims: "Claims" };
+  const datasets = sources.map(src => ({
+    label: names[src] || src, backgroundColor: palette[src] || "#94a3b8", borderWidth: 0,
+    data: hours.map(h => (s.arrivals.find(a => a.hour === h && a.source === src) || {}).files || 0)}));
+  const labels = hours.map(h => new Date(h).toLocaleString("en-CA", { day: "numeric", month: "short", hour: "2-digit" }));
+  if (chart) chart.destroy();
+  chart = new Chart($("arrivals"), { type: "bar", data: { labels, datasets },
+    options: { animation: false, responsive: true, plugins: { legend: { position: "bottom", labels: { boxWidth: 12 } } },
+               scales: { x: { stacked: true, grid: { display: false }, ticks: { maxTicksLimit: 8 } },
+                         y: { stacked: true, title: { display: true, text: "files" } } } } });
+  renderClock();
+}
+
+async function load() {
+  try {
+    const res = await fetch(window.CAREFLOW_API, { cache: "no-store" });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    data = await res.json();
+    $("err").style.display = "none";
+    render();
+  } catch (e) {
+    $("err").style.display = "block";
+    $("err").textContent = "The live feed could not be reached right now (" + e.message + "). The project's Azure and Databricks " +
+      "resources may be paused; see the README on GitHub for screenshots and the demo video.";
+    $("feedState").textContent = "Unreachable"; $("feedDot").className = "dot down";
+  }
+}
+load();
+setInterval(load, 60000);
+setInterval(renderClock, 1000);
+</script>
+</body>
+</html>
