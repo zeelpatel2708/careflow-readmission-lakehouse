@@ -1,0 +1,5 @@
+databricks-sql-connector>=3.4
+databricks-sdk
+pandas
+pyarrow
+streamlit==1.68.0

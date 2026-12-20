@@ -288,3 +288,38 @@ def assign_deprivation(patients, cimd, cd_by_facility: dict, seed: int = 7):
                  .join(n, "cd", "left")
                  .withColumn("_i", F.pmod(F.xxhash64(F.col("patient_key"), F.lit(seed)), F.col("_n"))))
     return p.join(das, ["cd", "_i"], "left").drop("_i", "_n")
+
+# COMMAND ----------
+
+# MAGIC %md ## Care-team call list helper
+
+# COMMAND ----------
+
+def build_call_queue(stays: pd.DataFrame, risk, reasons: list, as_of, high_cut: float, med_cut: float,
+                     call_within: dict, calls_per_week: int = 20, window_days: int = 7) -> pd.DataFrame:
+    """This week's call list. `stays` = index stays with discharge_utc and days_to_readmission.
+    Keeps stays discharged in the last `window_days` before `as_of`, scores them, removes patients who
+    are already back in hospital, keeps each patient's latest stay only, and ranks by risk.
+    The top `calls_per_week` are on the list. Call-by date = discharge + the survival-analysis window
+    for the risk band (notebook 15)."""
+    d = stays.copy()
+    d["risk"] = np.asarray(risk, dtype=float)              # compare unrounded; round only for display
+    d["top_reasons"] = ["; ".join(r) for r in reasons]
+    as_of = pd.Timestamp(as_of)
+    as_of = as_of.tz_localize("UTC") if as_of.tzinfo is None else as_of.tz_convert("UTC")
+    t = pd.to_datetime(d["discharge_utc"], utc=True)
+    d = d[(t > as_of - pd.Timedelta(days=window_days)) & (t <= as_of)].copy()
+    t = pd.to_datetime(d["discharge_utc"], utc=True)
+    back = pd.to_numeric(d["days_to_readmission"], errors="coerce")
+    d["already_readmitted"] = back.notna() & (t + pd.to_timedelta(back.fillna(0), unit="D") <= as_of)
+    d["risk_band"] = np.where(d["risk"] >= high_cut, "High", np.where(d["risk"] >= med_cut, "Medium", "Low"))
+    days = d["risk_band"].map(call_within).fillna(7).astype(int)
+    d["call_by_utc"] = t + pd.to_timedelta(days, unit="D")
+    d["days_since_discharge"] = ((as_of - t).dt.total_seconds() / 86400).round(1)
+    d = d.sort_values(["risk", "discharge_utc"], ascending=[False, False])
+    eligible = ~d["already_readmitted"] & ~d.duplicated("patient_key")   # one call per patient
+    d["priority"] = np.where(eligible, eligible.cumsum(), np.nan)
+    d["on_call_list"] = d["priority"] <= calls_per_week
+    d["as_of_utc"] = as_of
+    d["risk"] = d["risk"].round(4)
+    return d.reset_index(drop=True)

@@ -1,0 +1,8 @@
+command: ["streamlit", "run", "app.py"]
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse        # the SQL warehouse resource added when the app is created
+  - name: CAREFLOW_CATALOG
+    value: workspace
+  - name: STREAMLIT_BROWSER_GATHER_USAGE_STATS
+    value: "false"
