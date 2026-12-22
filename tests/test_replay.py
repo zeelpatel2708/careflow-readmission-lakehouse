@@ -121,3 +121,60 @@ def test_real_pool_anchor_is_live_window_start():
     first, anchor = parse_iso(pool[0]["arrival"]), replay_anchor(pool)
     assert anchor.date().isoformat() == "2026-11-01", anchor
     assert first < anchor  # the outlier that caused the original bug
+
+
+# --------------------------------------------------------------------------- looping replay
+PAT = "1d8d9ae2-f39a-a658-2e77-1bf66d34f548"
+ENC = "1d8d9ae2-f39a-a658-1d68-aae592eb9ee6"
+LOOP_FHIR = {"resourceType": "Bundle", "id": f"b-{ENC}", "entry": [
+    {"fullUrl": f"urn:uuid:{PAT}", "resource": {"resourceType": "Patient", "id": PAT}},
+    {"fullUrl": f"urn:uuid:{ENC}", "resource": {"resourceType": "Encounter", "id": ENC,
+                                                 "subject": {"reference": f"Patient/{PAT}"},
+                                                 "period": {"start": "2026-11-03T09:00:00Z"}}}]}
+LOOP_HL7 = (f"MSH|^~\\&|ADT|CAL01|CAREFLOW|LAKEHOUSE|20261103121500||ADT^A03^ADT_A03|CAL01-{ENC[-12:]}-A03|P|2.5.1\r"
+            f"PID|1||CAL01-1234567^^^CAL01^MR||Doe^Jane^||19500402|F\rPV1|1|I|WARD^^^CAL01||||||||||||||||{ENC}")
+LOOP_LAB = {"lab_system": "LAB_A", "accession_id": "2848F63195E547", "mrn": "CAL01-1234567", "encounter_ref": ENC,
+            "collected_local": "2026-11-03 08:30", "reported_local": "2026-11-03 10:00"}
+LOOP_CLAIMS = "claim_id,health_card_number,service_start_date,service_end_date\nCLM-9752fe1a6d14,8167474848LN,2026-11-01,2026-11-03\n"
+
+
+def test_cycle_one_keeps_ids():
+    out = shift_record({"arrival": "2026-11-03T19:12:00Z", "source": "fhir", "payload": LOOP_FHIR}, 10, cycle=1)
+    assert ENC in json.dumps(out["payload"])
+
+
+def test_cycle_two_new_visit_ids_same_patient_and_links_kept():
+    f = shift_record({"arrival": "2026-11-03T19:12:00Z", "source": "fhir", "payload": LOOP_FHIR}, 40, cycle=2)
+    h = shift_record({"arrival": "2026-11-03T19:15:00Z", "source": "hl7", "payload": LOOP_HL7}, 40, cycle=2)
+    lab = shift_record({"arrival": "2026-11-03T17:00:00Z", "source": "lab_lab_a", "payload": LOOP_LAB}, 40, cycle=2)
+    enc = f["payload"]["entry"][1]["resource"]
+    assert enc["id"] != ENC and enc["subject"]["reference"] == f"Patient/{PAT}"
+    assert f["payload"]["entry"][0]["resource"]["id"] == PAT
+    assert enc["id"] in h["payload"] and enc["id"][-12:] in h["payload"].split("|")[9]     # PV1-19 + control id
+    assert lab["payload"]["encounter_ref"] == enc["id"]
+    assert lab["payload"]["accession_id"] != "2848F63195E547" and len(lab["payload"]["accession_id"]) == 14
+    assert "CAL01-1234567" in h["payload"] and lab["payload"]["mrn"] == "CAL01-1234567"
+
+
+def test_cycle_ids_are_deterministic_and_differ_between_cycles():
+    rec = {"arrival": "2026-12-01T06:00:00Z", "source": "claims", "month": "2026-11", "payload": LOOP_CLAIMS}
+    c2a, c2b, c3 = (shift_record(rec, 40, cycle=c)["payload"] for c in (2, 2, 3))
+    assert c2a == c2b and c2a != c3
+    assert "CLM-9752fe1a6d14" not in c2a and "8167474848LN" in c2a
+
+
+def test_state_loops_instead_of_finishing():
+    start, end = parse_iso("2026-11-01T00:10:00Z"), parse_iso("2026-12-03T14:46:00Z")
+    st = ReplayState.new(parse_iso("2026-12-11T22:35:00Z"), start)
+    shift = st.shift_days
+    st.start_next_cycle(start, end)
+    assert st.cycle == 2 and st.shift_days == shift + 32 and not st.finished
+    # right after the switch the wall clock maps just past the pool start, so data keeps flowing
+    switch_wall = end + timedelta(days=shift, minutes=5)
+    assert start < st.virtual_now(switch_wall) < start + timedelta(days=1)
+
+
+def test_old_state_file_without_cycle_still_loads():
+    old = json.dumps({"started_at": "2026-12-11T22:35:00Z", "pool_start": "2026-11-01T00:10:03Z", "shift_days": 40,
+                      "last_virtual": "2026-11-20T00:00:00Z", "files_written": 1, "records_sent": 2, "finished": False})
+    assert ReplayState.from_json(old).cycle == 1

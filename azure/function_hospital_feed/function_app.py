@@ -65,11 +65,12 @@ def run_tick(now: datetime | None = None) -> dict:
         state = ReplayState.new(now, replay_anchor(pool), parse_iso(pool[0]["arrival"]))
         logging.info("Starting new replay, shifting timestamps by %d days", state.shift_days)
 
-    if state.finished:
-        return {"status": "finished", "records": 0}
+    pool_start, pool_end = replay_anchor(pool), max(parse_iso(r["arrival"]) for r in pool[-50:])
+    if state.finished:                                   # state file from before looping existed
+        state.start_next_cycle(pool_start, pool_end)
 
     due = due_records(pool, state, now)
-    shifted = [shift_record(r, state.shift_days) for r in due]
+    shifted = [shift_record(r, state.shift_days, state.cycle) for r in due]
     files = render_files(shifted, now)
     for path, body in files.items():
         landing.upload_blob(path, body, overwrite=True)
@@ -77,9 +78,12 @@ def run_tick(now: datetime | None = None) -> dict:
     state.last_virtual = state.virtual_now(now).isoformat().replace("+00:00", "Z")
     state.records_sent += len(due)
     state.files_written += len(files)
-    state.finished = parse_iso(state.last_virtual) >= parse_iso(pool[-1]["arrival"])
+    if state.virtual_now(now) > pool_end:               # this cycle is fully sent: loop with new IDs
+        state.start_next_cycle(pool_start, pool_end)
+        logging.info("Replay cycle %d starts, shift now %d days", state.cycle, state.shift_days)
     replay.upload_blob(STATE_BLOB, state.to_json().encode(), overwrite=True)
-    result = {"status": "ok", "records": len(due), "files": len(files), "total_sent": state.records_sent}
+    result = {"status": "ok", "cycle": state.cycle, "records": len(due), "files": len(files),
+              "total_sent": state.records_sent}
     logging.info("Hospital feed tick: %s", result)
     return result
 
@@ -107,7 +111,7 @@ def feed_heartbeat(state: ReplayState) -> dict:
     """Wall-clock time of the last tick = replay time reached + the day shift."""
     last_tick = parse_iso(state.last_virtual) + timedelta(days=state.shift_days)
     return {"last_tick": iso_z(last_tick), "records_sent": state.records_sent, "files_written": state.files_written,
-            "replay_started": state.started_at, "replay_finished": state.finished}
+            "replay_started": state.started_at, "replay_cycle": state.cycle, "replay_finished": False}
 
 
 @app.route(route="live", auth_level=func.AuthLevel.ANONYMOUS, methods=["GET"])

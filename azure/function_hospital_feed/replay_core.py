@@ -6,12 +6,17 @@ Every few minutes the Function sends the records that are now due, with every
 timestamp shifted forward by a whole number of days, so the hospital looks live:
 a visit that ended at 14:10 on 3 Nov is sent as having ended at 14:10 today.
 
+When the pool runs out, the replay **loops**: the next cycle shifts everything forward again and gives
+visits, lab accessions, claims and HL7 messages new IDs (patients keep theirs), so the lakehouse sees new
+activity from the same people instead of duplicates. The feed can therefore run for months.
+
 Only date-times move. Date-only values (birth dates, diagnosis onset dates) stay as they are,
 except claim service dates, which are shifted explicitly.
 """
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -41,7 +46,8 @@ class ReplayState:
     last_virtual: str         # pool-time up to which records were already sent
     files_written: int = 0
     records_sent: int = 0
-    finished: bool = False
+    finished: bool = False    # kept for older state files; the replay now loops instead of finishing
+    cycle: int = 1            # 1 = first pass through the pool; IDs are rewritten from cycle 2
 
     @classmethod
     def new(cls, now: datetime, anchor: datetime, first_arrival: datetime | None = None) -> "ReplayState":
@@ -60,6 +66,14 @@ class ReplayState:
     def from_json(cls, text: str) -> "ReplayState":
         return cls(**json.loads(text))
 
+    def start_next_cycle(self, pool_start: datetime, pool_end: datetime) -> None:
+        """Loop the pool: shift forward by its length in whole days and send it again from its start.
+        Using the floor of the length means the new cycle overlaps the wall clock slightly, so there is no gap."""
+        self.cycle += 1
+        self.shift_days += max(1, (pool_end.date() - pool_start.date()).days)
+        self.last_virtual = iso_z(pool_start - timedelta(seconds=1))   # skip the first pass's catch-up records
+        self.finished = False
+
     def virtual_now(self, now: datetime) -> datetime:
         """Pool time that matches the wall clock now (replay runs at real-time speed)."""
         return now - timedelta(days=self.shift_days)
@@ -76,6 +90,34 @@ def due_records(pool: list[dict], state: ReplayState, now: datetime) -> list[dic
     """Records whose original arrival time lies in (last_virtual, virtual_now]."""
     lo, hi = parse_iso(state.last_virtual), state.virtual_now(now)
     return [r for r in pool if lo < parse_iso(r["arrival"]) <= hi]
+
+
+# --------------------------------------------------------------------------- new IDs per cycle
+UUID_RE = re.compile(r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-)([0-9a-f]{12})\b")
+HEX12 = re.compile(r"(?<![0-9a-f]{4}-)(?<![0-9a-fA-F])([0-9a-f]{12})(?![0-9a-fA-F])")
+PATIENT_REF = re.compile(r'"Patient/([0-9a-f-]{36})"|"resourceType":\s*"Patient",\s*"id":\s*"([0-9a-f-]{36})"')
+
+
+def _cycle_hex(token: str, cycle: int, n: int = 12) -> str:
+    return hashlib.sha1(f"{cycle}:{token}".encode()).hexdigest()[:n]
+
+
+def remap_ids(text: str, cycle: int, keep: set | None = None) -> str:
+    """Deterministically rewrite UUIDs and 12-hex IDs for a replay cycle. Same input + cycle -> same output,
+    so references between feeds (FHIR encounter id = HL7 visit number = lab encounter_ref) stay linked.
+    IDs in `keep` (patients) are left alone. Cycle 1 returns the text unchanged."""
+    if cycle <= 1:
+        return text
+    keep = keep or set()
+    tails = {k[-12:] for k in keep}
+    text = UUID_RE.sub(lambda m: m.group(0) if m.group(0) in keep else m.group(1) + _cycle_hex(m.group(2), cycle),
+                       text)
+    return HEX12.sub(lambda m: m.group(1) if m.group(1) in tails or not re.search("[a-f]", m.group(1))
+                     else _cycle_hex(m.group(1), cycle), text)
+
+
+def patient_ids(fhir_text: str) -> set:
+    return {a or b for a, b in PATIENT_REF.findall(fhir_text)}
 
 
 # --------------------------------------------------------------------------- shifting
@@ -118,20 +160,25 @@ def _shift_claims_csv(text: str, delta: timedelta) -> str:
     return buf.getvalue()
 
 
-def shift_record(rec: dict, shift_days: int) -> dict:
-    """Return a copy of a pool record with all its timestamps moved forward."""
+def shift_record(rec: dict, shift_days: int, cycle: int = 1) -> dict:
+    """Return a copy of a pool record with all its timestamps moved forward (and new IDs from cycle 2)."""
     delta = timedelta(days=shift_days)
     out = dict(rec)
     out["arrival"] = iso_z(parse_iso(rec["arrival"]) + delta)
     src, p = rec["source"], rec["payload"]
     if src == "fhir":
-        out["payload"] = json.loads(_shift_iso(json.dumps(p, separators=(",", ":")), delta))
+        text = _shift_iso(json.dumps(p, separators=(",", ":")), delta)
+        out["payload"] = json.loads(remap_ids(text, cycle, patient_ids(text)))
     elif src == "hl7":
-        out["payload"] = _shift_hl7(p, delta)
+        out["payload"] = remap_ids(_shift_hl7(p, delta), cycle)
     elif src.startswith("lab_"):
-        out["payload"] = _shift_lab_row(p, delta)
+        row = _shift_lab_row(p, delta)
+        if cycle > 1:
+            row["accession_id"] = _cycle_hex(str(row.get("accession_id", "")), cycle, 14).upper()
+            row["encounter_ref"] = remap_ids(str(row.get("encounter_ref", "")), cycle)
+        out["payload"] = row
     elif src == "claims":
-        out["payload"] = _shift_claims_csv(p, delta)
+        out["payload"] = remap_ids(_shift_claims_csv(p, delta), cycle)
         month = datetime.strptime(rec["month"] + "-01", "%Y-%m-%d") + delta
         out["month"] = month.strftime("%Y-%m")
     return out
