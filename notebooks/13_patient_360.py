@@ -46,6 +46,13 @@ display(f.filter("label_observable").groupBy("readmit_30d").agg(
 
 # COMMAND ----------
 
+# The scheduled job skips this (it passes run_leakage_test=false); run it by hand after changing features.
+dbutils.widgets.text("run_leakage_test", "true")
+if dbutils.widgets.get("run_leakage_test").lower() != "true":
+    log_run(new_run_id("features"), "patient_360", started, "success", rows_written=f.count(),
+            notes="leakage_test=skipped (scheduled run)")
+    dbutils.notebook.exit("features rebuilt; leakage test skipped")
+
 cutoff = "2026-01-01"
 c = F.lit(cutoff).cast("timestamp")
 cut = patient_360(

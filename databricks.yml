@@ -1,0 +1,88 @@
+# Databricks Asset Bundle: deploys the notebooks and the scheduled pipeline job with one command.
+#   databricks bundle validate -p dbc-b5c228a9-1a65
+#   databricks bundle deploy   -p dbc-b5c228a9-1a65
+#   databricks bundle run careflow_pipeline -p dbc-b5c228a9-1a65      (optional: run it now)
+bundle:
+  name: careflow
+
+variables:
+  alert_email:
+    description: Who gets an email when the pipeline or a health check fails
+    default: zeelppatel278@gmail.com
+  schedule:
+    description: Quartz cron. Every 2 hours; use "0 0 */4 * * ?" if the Free Edition daily compute quota runs out.
+    default: "0 0 */2 * * ?"
+
+sync:
+  include:
+    - notebooks/*.py
+  exclude:
+    - app/**
+    - docs/**
+    - data/**
+    - tests/**
+    - generator/**
+    - azure/**
+
+targets:
+  dev:
+    default: true          # no "mode": development mode would pause the schedule; this job must run on its own
+    workspace:
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+
+resources:
+  jobs:
+    careflow_pipeline:
+      name: careflow-pipeline
+      description: >
+        Every 2 hours: Azure files -> Bronze -> Silver -> Master Patient Index -> Gold -> governance ->
+        features -> weekly call list -> public snapshot + AI call scripts -> health check (emails on failure).
+        Model training (14) and evaluation (16, 22) stay manual.
+      max_concurrent_runs: 1
+      timeout_seconds: 5400
+      schedule:
+        quartz_cron_expression: ${var.schedule}
+        timezone_id: America/Toronto
+        pause_status: UNPAUSED
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+      tasks:
+        - task_key: ingest
+          notebook_task: {notebook_path: ./notebooks/03_ingest_from_azure.py}
+        - task_key: bronze
+          depends_on: [{task_key: ingest}]
+          notebook_task: {notebook_path: ./notebooks/04_bronze.py}
+        - task_key: silver
+          depends_on: [{task_key: bronze}]
+          notebook_task: {notebook_path: ./notebooks/06_silver.py}
+        - task_key: master_patient_index
+          depends_on: [{task_key: silver}]
+          notebook_task: {notebook_path: ./notebooks/09_master_patient_index.py}
+        - task_key: gold
+          depends_on: [{task_key: master_patient_index}]
+          notebook_task: {notebook_path: ./notebooks/10_gold.py}
+        - task_key: governance
+          depends_on: [{task_key: gold}]
+          notebook_task: {notebook_path: ./notebooks/11_governance.py}
+        - task_key: features
+          depends_on: [{task_key: gold}]
+          notebook_task:
+            notebook_path: ./notebooks/13_patient_360.py
+            base_parameters: {run_leakage_test: "false"}
+        - task_key: call_queue
+          depends_on: [{task_key: features}, {task_key: governance}]
+          notebook_task:
+            notebook_path: ./notebooks/17_care_queue.py
+            base_parameters: {app_service_principal: ""}
+        - task_key: call_scripts
+          depends_on: [{task_key: call_queue}]
+          notebook_task: {notebook_path: ./notebooks/21_call_scripts.py}
+        - task_key: publish_snapshot
+          depends_on: [{task_key: call_scripts}]
+          run_if: ALL_DONE
+          notebook_task: {notebook_path: ./notebooks/18_publish_live_snapshot.py}
+        - task_key: health_check
+          depends_on: [{task_key: publish_snapshot}]
+          run_if: ALL_DONE
+          notebook_task: {notebook_path: ./notebooks/23_health_check.py}
