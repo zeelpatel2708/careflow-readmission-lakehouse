@@ -1,0 +1,38 @@
+# Runs on every push and pull request: unit tests, notebook syntax check, bundle file check.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Unit tests (generator, replay loop, call list, RAG guardrails)
+        run: pytest -q
+
+      - name: Notebooks, app and Function compile
+        run: python -m compileall -q notebooks app azure/function_hospital_feed
+
+      - name: Bundle file is valid YAML with the scheduled job
+        run: |
+          python - <<'PY'
+          import yaml
+          b = yaml.safe_load(open("databricks.yml"))
+          job = b["resources"]["jobs"]["careflow_pipeline"]
+          keys = [t["task_key"] for t in job["tasks"]]
+          assert keys[0] == "ingest" and keys[-1] == "health_check", keys
+          print(f"{len(keys)} tasks, schedule {job['schedule']['quartz_cron_expression']}")
+          PY

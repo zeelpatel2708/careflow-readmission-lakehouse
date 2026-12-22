@@ -1,6 +1,9 @@
 """CareFlow care coordinator: this week's call list, patient detail with reasons, call logging, live pipeline status."""
 from datetime import timedelta
 
+import json
+import re
+
 import pandas as pd
 import streamlit as st
 
@@ -71,6 +74,30 @@ def current_user() -> str:
         return st.context.headers.get("X-Forwarded-Email") or "unknown user"
     except Exception:
         return "unknown user"
+
+
+STATUS_BADGE = {"passed": ("✅", "AI draft passed all safety checks"),
+                "fallback_template": ("🛡️", "AI draft failed a safety check, so a safe template is shown"),
+                "blocked": ("⛔", "Blocked by the safety checks")}
+
+
+def show_script(encounter_key: str) -> None:
+    sc = db.call_script(encounter_key)
+    with st.expander("✨ AI call script (draft)", expanded=True):
+        if sc.empty:
+            st.caption("No script yet: run notebook 21 (call scripts) in Databricks.")
+            return
+        x = sc.iloc[0]
+        icon, label = STATUS_BADGE.get(x["guardrail_status"], ("•", x["guardrail_status"]))
+        st.markdown(f"{icon} **{label}** · model `{x['chat_endpoint'] or 'none'}` · retrieval {x['retrieval_method']}")
+        st.markdown(re.sub(r"^#{1,3} +", "##### ", x["script"], flags=re.M))   # keep model headings small
+        st.markdown("**Sources**")
+        for s_ in json.loads(x["sources"] or "[]"):
+            st.markdown(f"[S{s_['n']}] [{s_['title']}: {s_['section']}]({s_['url']}) · {s_['source']}")
+        if x["guardrail_notes"]:
+            st.caption(f"Safety checks caught on earlier drafts: {x['guardrail_notes']}")
+        st.caption("A draft for the care coordinator to adapt, not medical advice. Built only from de-identified "
+                   "facts (age band, stay type, conditions, model reasons); no names or IDs are sent to the model.")
 
 
 # ---------- header ----------
@@ -169,6 +196,7 @@ with tab_list:
             for reason in str(r["top_reasons"] or "").split("; "):
                 if reason:
                     st.markdown(f"- {reason}")
+            show_script(r["encounter_key"])
             st.caption(f"Last year: {int(r['inpatient_365d'])} hospital stays · {int(r['emergency_365d'])} emergency visits · "
                        f"{int(r['prior_readmissions_365d'])} readmissions · {int(r['active_conditions'])} active conditions · "
                        f"{int(r['distinct_meds_365d'])} medications · {int(r['abnormal_key_labs'])} abnormal key labs")
@@ -201,7 +229,7 @@ with tab_calls:
         b.metric("Follow-ups needed", int((week["outcome"] == "Reached: follow-up needed").sum()))
         st.bar_chart(week["outcome"].value_counts(), horizontal=True)
         calls["logged_at"] = calls["logged_at"].map(lambda t: ago(t, now))
-        st.dataframe(calls, hide_index=True, width="stretch")
+        st.dataframe(calls.drop(columns=["encounter_key"]), hide_index=True, width="stretch")
 
 with tab_about:
     st.markdown("""

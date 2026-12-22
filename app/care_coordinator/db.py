@@ -59,6 +59,16 @@ def call_history(encounter_key: str) -> pd.DataFrame:
                      WHERE encounter_key = :ek ORDER BY logged_at DESC""", {"ek": encounter_key})
 
 
+def call_script(encounter_key: str) -> pd.DataFrame:
+    """AI-drafted call script for this discharge (notebook 21). Empty if not drafted yet."""
+    try:
+        return query(f"""SELECT script, guardrail_status, guardrail_notes, model_attempts, sources, topics,
+                                chat_endpoint, retrieval_method, generated_at
+                         FROM {GOLD}.call_scripts WHERE encounter_key = :ek""", {"ek": encounter_key})
+    except Exception:                      # table not created yet
+        return pd.DataFrame()
+
+
 def recent_calls(limit: int = 50) -> pd.DataFrame:
     return query(f"""SELECT logged_at, outcome, note, logged_by, encounter_key FROM {OPS}.call_log
                      ORDER BY logged_at DESC LIMIT {int(limit)}""")

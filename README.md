@@ -4,7 +4,11 @@
 
 > When a patient leaves hospital, CareFlow cleans and protects their data, predicts their risk of coming back within 30 days, explains why, and puts the top 20 patients on a nurse's call list, with an AI-drafted call script that cites its sources.
 
-> **Status: in progress (🔄 building in public).** The data platform is complete: live Azure hospital feed → Bronze → Silver → Master Patient Index → de-identified Gold star schema with Unity Catalog governance. A calibrated, explainable readmission model is trained and tracked in MLflow, with survival analysis and a fairness audit on real Statistics Canada data; the care coordinator app and GenAI are next. See the roadmap below.
+[![CI](https://github.com/zeelpatel2708/careflow-readmission-lakehouse/actions/workflows/ci.yml/badge.svg)](https://github.com/zeelpatel2708/careflow-readmission-lakehouse/actions/workflows/ci.yml)
+
+> **🟢 Live demo:** [zeelpatel2708.github.io/careflow-readmission-lakehouse](https://zeelpatel2708.github.io/careflow-readmission-lakehouse/) shows the hospital feed running right now, pipeline health, model scores and this week's (de-identified) call list.
+
+> **Status: in progress (🔄 building in public).** The data platform is complete: live Azure hospital feed → Bronze → Silver → Master Patient Index → de-identified Gold star schema with Unity Catalog governance. A calibrated, explainable readmission model is trained and tracked in MLflow, with survival analysis and a fairness audit on real Statistics Canada data; a Databricks App gives the care team this week's call list with AI-drafted, guardrailed call scripts. Everything runs on its own: a scheduled Databricks job (Asset Bundle) refreshes the lakehouse every 2 hours and emails an alert if a health check fails.
 
 > **Data honesty:** all patients are **synthetic** (generated with [Synthea](https://github.com/synthetichealth/synthea)) and re-homed to three **fictional** Canadian hospitals. Cities, time zones and postal-code areas are real. All results are simulated.
 
@@ -48,6 +52,12 @@ Key Vault · Policy · Monitor · $5 budget        09 Master Patient Index · 10
                                                 11 Governance (row filter, masks)
                                                 13 Patient 360 · 14 Model (MLflow, UC registry)
                                                 15 Survival analysis · 16 Fairness audit (CIMD)
+Azure Function GET /api/live (public,     ◄──   17 Weekly call list (champion model from UC registry)
+  read-only, cached) ──► GitHub Pages            18 De-identified public snapshot → Azure
+  live demo page                                19–22 RAG call assistant: knowledge base, embeddings,
+                                                   Llama 3.3 drafts, guardrails, MLflow evaluation
+                                                Databricks App (Streamlit): call list, AI scripts,
+                                                   call logging, live pipeline status
 ```
 
 ## Results so far
@@ -65,6 +75,10 @@ Key Vault · Policy · Monitor · $5 budget        09 Master Patient Index · 10
 | Calibration | Isotonic: Brier 0.058 → **0.034**; High-risk band predicted 25.1% vs actual 28.4%, Low band 0.1% vs 0.4% |
 | Care-team capacity | **Calling the 20 highest-risk patients each week reaches 82% of readmissions (82 of 100), 1.99× more than random calls** |
 | Survival analysis | Kaplan-Meier by risk band: High band 28.4% readmitted by day 30 vs ~1% for Medium/Low; only 3.7% return in the first 7 days, so a call within 7 days of discharge is early enough. Cox model C-index **0.787**; prior readmissions (hazard ratio 3.3), inpatient stay (1.46) and older age band (1.18) raise the hazard |
+| Care coordinator app | Databricks App (Streamlit) on a SQL warehouse, running as its own service principal with 13 least-privilege grants; names come through the Unity Catalog row filter and masks; calls are logged to Delta with who and when; a status bar flags a stale feed |
+| AI call assistant (RAG) | 14 plain-language care guides → 37 chunks embedded with `databricks-gte-large-en`; `databricks-meta-llama-3-3-70b-instruct` drafts a script citing its sources; only de-identified facts are sent. **20 of 20** weekly scripts passed the guardrails on the first draft |
+| Assistant evaluation (MLflow) | Guardrails blocked **100%** of 12 unsafe scripts (doses, medicine changes, diagnoses, missing sources or 911 line, identifiers) · retrieval hit@4 **100%** of 18 conditions · final scripts safe **100%** of 10 test patients incl. a prompt-injection attempt · groundedness **90%** (LLM judge, indicative) |
+| Public live page | GitHub Pages reads `/api/live` from the Azure Function: feed heartbeat every 5 minutes + a de-identified snapshot; a privacy test stops publishing if any identifier appears |
 | Fairness audit | Real **Statistics Canada CIMD 2021** deprivation quintiles (only quintiles reach Gold, never the area code). Calibration gap stays within ±0.02 for every deprivation quintile; AUC 0.70–0.93. 5 groups flagged by the four-fifths rule (equal-opportunity ratio < 0.8, lowest 0.60), all with very few readmissions (e.g. ages 0–17 and 85+), so they are marked for review rather than treated as proven bias |
 | Explainability | SHAP top-3 reasons stored with every prediction (e.g. "heart failure · readmitted before in the last year · kidney function result") |
 | Governance | Unity Catalog **row filter** + **column masks** driven by an entitlement table: an analyst entitled to Ontario sees 6,691 patients with masked names; a clinician sees all provinces |
@@ -108,5 +122,11 @@ pytest -q
 - ✅ Patient 360 feature table (point-in-time correct, proven by a leakage test)
 - ✅ Readmission models (LogReg / RF / XGBoost), calibration, SHAP reasons, capacity metric, MLflow + Unity Catalog registry
 - ✅ Survival analysis (Kaplan-Meier, Cox) and fairness audit with Statistics Canada deprivation data (CIMD 2021)
-- ⏳ Care coordinator app (Databricks App + Lakebase) + RAG call assistant with guardrails
-- ⏳ CI/CD (GitHub Actions, Asset Bundles), demo video
+- ✅ Care coordinator app (Databricks App) with call logging and live pipeline status
+- ✅ RAG call assistant: embeddings, Llama 3.3, guardrails, MLflow evaluation
+- ✅ Public live demo page (GitHub Pages + Azure Function API)
+- ✅ Scheduled Databricks job every 2 hours (Asset Bundle, 11 tasks, about 11 minutes per run)
+- ✅ Looping hospital feed: each 32-day cycle gets new visit, lab and claim IDs, so the demo stays live
+- ✅ Health check with email alert: feed freshness, step failures, data quality, AI script safety
+- ✅ CI: GitHub Actions runs the unit tests and checks notebooks and the bundle on every push
+- ⏳ Architecture diagram, demo video
